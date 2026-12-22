@@ -1,101 +1,69 @@
 # wolik
 
-Small TypeScript command for peer report across version strings, written so the output can be committed and diffed.
+CSV schema validator: wolik holds a spreadsheet export to a written contract and names the exact cell that breaks it.
 
-wolik - peer report for version strings, in TypeScript
+## Writing a contract
 
+A contract is a short text file kept beside the data:
 
-## Documentation
+```
+column  sku        text     required unique  pattern=[A-Z]{3}[0-9]{4}
+column  price      decimal  required         min=0
+column  currency   enum     required         values=EUR,USD,INR
+column  discontinued  bool  optional
+rule    price > 0 when discontinued = false
+```
 
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about peer report
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/wolik/releases) and [wiki](https://github.com/gomyx/wolik/wiki)
+Columns are matched by header name, so reordering them in Excel does no harm. Unlisted columns are tolerated unless you pass `--closed`.
 
-## Getting it
+## Running
 
 ```sh
-npm install github:gomyx/wolik
+pipx install ./wolik
+wolik products.csv --contract products.wolik
 ```
 
-Single file, standard library only. Works on Node 20 or newer.
-
-## Running it
-
-```sh
-npx wolik sample.semver
+```
+products.csv:14:price: "12,50" is not a decimal (comma used as separator?)
+products.csv:88:sku: "ABC0042" already used on line 12
+products.csv:203:currency: "usd" not in EUR, USD, INR
+3 problems in 5120 rows
 ```
 
-From code:
+Line numbers refer to the physical file, which stays correct even when a quoted field contains line breaks.
 
-```ts
-import { run } from "./index";
+## Dialect detection and its traps
 
-process.exitCode = run(["--write", "sample.semver"]);
-```
+Before validating, wolik inspects the first 200 rows to decide on a delimiter and quote character. It then prints its decision on standard error so a wrong guess is visible. Override with `--delim ';'` for exports from locales that reserve the comma for decimals.
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+Three problems are reported as file level errors because no cell can be blamed for them:
 
-## Flags
+- A byte order mark glued to the first header name.
+- Rows with more or fewer fields than the header.
+- Bytes that are not valid in the declared encoding.
 
-| Option | Effect |
+## Options
+
+| Option | What happens |
 |---|---|
-| `--fail-fast` | stop at the first finding |
-| `--write` | save a repaired copy as <input>.fixed |
-| `-` | read from stdin |
-| `--silent` | suppress output; rely on the exit code |
-| `--limit N` | inspect at most N versions |
+| `--max-errors 50` | stop reading once fifty problems are collected |
+| `--encoding cp1252` | decode legacy Windows exports |
+| `--rejects bad.csv` | copy failing rows to a second file |
+| `--summary` | count problems per column instead of listing them |
+| `--infer` | print a starter contract guessed from the data |
 
-## Motivation
+`--infer` is a starting point only. It will happily conclude that a column of zip codes is an integer, and you should change that to `text` before leading zeros disappear somewhere downstream.
 
-It is easy to assume this is solved. It is not: numeric pre-release identifiers compare numerically, others lexically, while caret ranges treat 0.x versions differently from 1.x and above.
+## Use from a pipeline
 
-## What it catches
+Status 0 means the file honoured the contract, 1 means it did not, and 2 means the contract itself could not be understood. Keeping the last two apart lets a nightly job page the data team for bad data and the developer for a bad rule.
 
-- Pre-release versions sort before the release with the same core version.
-- Leading zeros in numeric fields are invalid.
-- Build metadata after + is ignored for precedence.
-- A leading v is common in tags but not part of the semver grammar.
+## Performance
 
-## Questions
+Rows are streamed. The `unique` constraint is the exception, since it must remember every value it has seen; on a column of ten million short identifiers that costs close to a gigabyte. Pass `--approx-unique` to use a Bloom filter instead, accepting that roughly one in a million reports may be a false alarm.
 
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
+## Deliberate omissions
 
-**Does it work in pipelines?**
-That is the main use. Check the exit code, or parse the ndjson.
+wolik never edits the input. Silent repair of money columns is how a price of 1.250 turns into 1250, and a human should make that call.
 
-
-## Helping out
-
-Patches with a fixture are easy to merge.
-
-## Notes on version strings
-
-Numeric pre-release identifiers compare numerically, others lexically. Caret ranges treat 0.x versions differently from 1.x and above. Pre-release versions sort before the release with the same core version. Leading zeros in numeric fields are invalid. Build metadata after + is ignored for precedence. A leading v is common in tags but not part of the semver grammar.
-
-## Sample output
-
-```
-wolik [note] version #1: numeric pre-release identifiers compare numerically, others 
-wolik [repair] version #2: caret ranges treat 0.x versions differently from 1.x and abo
-wolik [note] version #3: pre-release versions sort before the release with the same c
-wolik [pass] version #4: leading zeros in numeric fields are invalid
-wolik [pass] version #5: build metadata after + is ignored for precedence
-wolik [note] version #6: a leading v is common in tags but not part of the semver gra
-wolik [note] version #7: numeric pre-release identifiers compare numerically, others 
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Flags only, no config file. Ambiguity is reported, never guessed. Strict by default, with flags to loosen.
-
-## History
-
-- v0.1.0: initial tagged release.
+It also refuses to guess the meaning of an empty cell: blank is blank, and a column marked `required` rejects it regardless of what the upstream system intended.
